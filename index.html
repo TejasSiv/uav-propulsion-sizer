@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UAV Propulsion Sizer</title>
+<meta name="claude:search" content="A drone and multirotor propulsion sizing calculator. Enter the aircraft mass, thrust-to-weight ratio or total thrust, rotor count, propeller size, battery cell count and target flight time, and it gives the motor KV and power, ESC current rating, and battery capacity and C rating. It looks like a black, white and red engineering spec sheet with a flight-time versus battery-capacity chart, similar to eCalc.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: precise engineering tool, confident, no fluff
+   IDEA: a component datasheet that fills itself in as you type
+   PICTURE: big red result block (motor / ESC / battery) + endurance curve
+   COLOUR and TYPE: black, white, signal red #e10600; Archivo 800 titles, Inter body
+   LAYOUT: black header, inputs column left, results right; stacks under 900px */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0a0a);--ink:light-dark(#0a0a0a,#f4f4f4);--mute:light-dark(#5e5e5e,#a3a3a3);--line:light-dark(#e4e4e4,#2a2a2a);--panel:light-dark(#f4f4f4,#151515);--red:light-dark(#e10600,#ff2b1c);--redink:#fff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,Inter,sans-serif;line-height:1.05;margin:0;text-wrap:balance}
+.fig{position:relative;min-height:300px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:#0a0a0a;color:#fff;padding:18px max(4vw,16px);display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-bottom:4px solid var(--red)}
+header .mk{width:30px;height:30px;flex:none}
+header h1{font-size:22px;font-weight:800;letter-spacing:-.01em}
+header p{margin:0;color:#b5b5b5;font-size:14px;flex:1 1 260px}
+header select{background:#1b1b1b;color:#fff;border:1px solid #3a3a3a}
+</style>
+<header>
+  <svg class="mk" viewBox="0 0 30 30" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="#e10600" stroke-width="2.4"/><circle cx="23" cy="7" r="5.5" fill="none" stroke="#e10600" stroke-width="2.4"/><circle cx="7" cy="23" r="5.5" fill="none" stroke="#e10600" stroke-width="2.4"/><circle cx="23" cy="23" r="5.5" fill="none" stroke="#e10600" stroke-width="2.4"/><rect x="11" y="11" width="8" height="8" fill="#fff"/></svg>
+  <h1>UAV Propulsion Sizer</h1>
+  <p>Enter thrust and mission requirements, get the motor, ESC and battery specs.</p>
+  <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:#ccc">Preset
+    <select id="preset">
+      <option value="">Custom</option>
+      <option value="fpv">5" freestyle quad</option>
+      <option value="lr">7" long-range quad</option>
+      <option value="cam" selected>450 mm camera quad</option>
+      <option value="hex">15" mapping hexacopter</option>
+      <option value="octo">22" heavy-lift coaxial octo</option>
+    </select>
+  </label>
+</header>
+
+<style>
+.app{display:grid;grid-template-columns:minmax(0,370px) minmax(0,1fr);max-width:1400px;margin:0 auto}
+aside{padding:22px max(2vw,16px) 40px;border-right:1px solid var(--line)}
+aside h2{font-size:15px;font-weight:700;margin:22px 0 10px;padding-top:14px;border-top:2px solid var(--ink)}
+aside h2:first-child{margin-top:0}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 130px;gap:10px;align-items:center;margin:8px 0}
+.row label{font-size:14px;color:var(--mute)}
+input,select{font:16px Inter,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px;min-height:44px;width:100%}
+input[type=checkbox]{width:22px;height:22px;min-height:0;accent-color:var(--red);justify-self:start}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--red);outline-offset:1px}
+.u{position:relative}.u input{padding-right:38px}.u span{position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--mute);pointer-events:none}
+details{margin-top:22px;border-top:2px solid var(--ink);padding-top:12px}
+summary{cursor:pointer;font-family:Archivo,sans-serif;font-weight:700;font-size:15px;min-height:32px}
+.hint{font-size:13px;color:var(--mute);margin:4px 0 0}
+@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr)}aside{border-right:0;border-bottom:1px solid var(--line);order:2}main{order:1}}
+</style>
+<div class="app">
+<aside id="form">
+  <h2>Aircraft</h2>
+  <div class="row"><label for="mode">Sizing mode</label><select id="mode"><option value="auto">Auto (iterate mass)</option><option value="fixed">Known AUW</option></select></div>
+  <div class="row"><label for="dry" id="dryl">Dry mass (no battery, motors, ESCs, props)</label><div class="u"><input id="dry" type="number" step="10" min="10"><span>g</span></div></div>
+  <div class="row"><label for="n">Number of rotors</label><select id="n"><option>3</option><option selected>4</option><option>6</option><option>8</option><option>12</option></select></div>
+  <div class="row"><label for="coax">Coaxial (stacked pairs)</label><input id="coax" type="checkbox"></div>
+
+  <h2>Thrust requirement</h2>
+  <div class="row"><label for="tmode">Specify by</label><select id="tmode"><option value="tw">Thrust-to-weight ratio</option><option value="total">Total max thrust</option></select></div>
+  <div class="row" id="twr"><label for="tw">Thrust : weight</label><div class="u"><input id="tw" type="number" step="0.1" min="1"><span>: 1</span></div></div>
+  <div class="row" id="ttr"><label for="tt">Total max thrust</label><div class="u"><input id="tt" type="number" step="50" min="10"><span>g</span></div></div>
+  <p class="hint">Typical: 2:1 camera/mapping, 3–4:1 long range, 6–10:1 racing.</p>
+
+  <h2>Propeller</h2>
+  <div class="row"><label for="d">Diameter</label><div class="u"><input id="d" type="number" step="0.5" min="1"><span>in</span></div></div>
+  <div class="row"><label for="p">Pitch</label><div class="u"><input id="p" type="number" step="0.1" min="0.5"><span>in</span></div></div>
+
+  <h2>Battery and mission</h2>
+  <div class="row"><label for="chem">Chemistry</label><select id="chem"><option value="lipo">LiPo</option><option value="lihv">LiHV</option><option value="liion">Li-ion (18650/21700)</option></select></div>
+  <div class="row"><label for="s">Cells in series</label><div class="u"><input id="s" type="number" step="1" min="1" max="24"><span>S</span></div></div>
+  <div class="row"><label for="t">Target flight time</label><div class="u"><input id="t" type="number" step="1" min="1"><span>min</span></div></div>
+  <div class="row"><label for="av">Avionics + payload power</label><div class="u"><input id="av" type="number" step="1" min="0"><span>W</span></div></div>
+  <div class="row"><label for="alt">Field altitude</label><div class="u"><input id="alt" type="number" step="100"><span>m</span></div></div>
+  <div class="row"><label for="dt">Temp. vs ISA</label><div class="u"><input id="dt" type="number" step="1"><span>°C</span></div></div>
+
+  <details>
+    <summary>Assumptions (advanced)</summary>
+    <div class="row"><label for="mf">Mission power ÷ hover power</label><input id="mf" type="number" step="0.05" min="1"></div>
+    <div class="row"><label for="fmauto">Figure of merit from prop size</label><input id="fmauto" type="checkbox"></div>
+    <div class="row"><label for="fm">Prop figure of merit (manual)</label><input id="fm" type="number" step="0.01" min="0.3" max="0.85"></div>
+    <div class="row"><label for="emh">Motor efficiency at hover</label><input id="emh" type="number" step="0.01" min="0.5" max="0.97"></div>
+    <div class="row"><label for="emm">Motor efficiency at full throttle</label><input id="emm" type="number" step="0.01" min="0.5" max="0.97"></div>
+    <div class="row"><label for="linesc">ESC has thrust linearisation</label><input id="linesc" type="checkbox"></div>
+    <div class="row"><label for="ee">ESC efficiency</label><input id="ee" type="number" step="0.01" min="0.8" max="0.99"></div>
+    <div class="row"><label for="us">Usable battery fraction</label><input id="us" type="number" step="0.05" min="0.5" max="0.95"></div>
+    <div class="row"><label for="lf">Loaded RPM ÷ (KV × V)</label><input id="lf" type="number" step="0.01" min="0.6" max="0.95"></div>
+    <div class="row"><label for="escm">ESC current margin</label><input id="escm" type="number" step="0.05" min="1"></div>
+    <div class="row"><label for="cm">Battery C margin</label><input id="cm" type="number" step="0.05" min="1"></div>
+    <div class="row"><label for="mwg">Motor power density</label><div class="u"><input id="mwg" type="number" step="0.5" min="1"><span>W/g</span></div></div>
+    <p class="hint">Rotor power comes from momentum theory, P = T<sup>1.5</sup>/√(2ρA), divided by the figure of merit. With auto on, the figure of merit runs from about 0.52 for a 5" prop to 0.72 for 18" and larger, inside the 0.5–0.7 range published for small rotors. RPM comes from T = C<sub>T</sub>ρn²D⁴, with C<sub>T</sub> ≈ 0.10–0.13 estimated from pitch/diameter. Coaxial pairs add 25% power, matching measured coaxial losses of 22–27%. Hover throttle uses ArduPilot's thrust-expo curve, with expo 0.55 for 5", 0.65 for 10" and 0.75 for 20" props, or 0.2 if the ESC linearises thrust. Air density uses the ISA model.</p>
+  </details>
+</aside>
+
+<style>
+main{padding:22px max(2.5vw,16px) 48px}
+.hero{background:var(--red);color:var(--redink);border-radius:4px;padding:clamp(18px,2.4vw,28px);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,2vw,26px)}
+.hero h3{font-size:14px;font-weight:700;opacity:.85;margin-bottom:6px}
+.big{font-family:Archivo,sans-serif;font-weight:800;font-size:clamp(30px,4.2vw,50px);line-height:1;white-space:nowrap}
+.big small{font-size:.45em;font-weight:700;margin-left:4px}
+.hero ul{list-style:none;margin:12px 0 0;padding:12px 0 0;border-top:1px solid rgba(255,255,255,.35);font-size:14px}
+.hero li{display:flex;justify-content:space-between;gap:8px;padding:2px 0}.hero li b{white-space:nowrap;font-weight:600}
+.status{margin:14px 0 0;display:flex;flex-wrap:wrap;gap:10px 22px;font-size:15px}
+.status b{font-family:Archivo,sans-serif;font-size:20px;display:block}
+@media(max-width:700px){.hero{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main>
+  <section class="hero" id="hero" aria-live="polite">
+    <div><h3>Motor (each)</h3><div class="big" id="kv">–</div><ul id="motorL"></ul></div>
+    <div><h3>ESC (each)</h3><div class="big" id="esc">–</div><ul id="escL"></ul></div>
+    <div><h3>Battery</h3><div class="big" id="bat">–</div><ul id="batL"></ul></div>
+  </section>
+  <div class="status" id="status"></div>
+
+  <style>
+  .card{margin-top:28px}
+  .card h2{font-size:clamp(22px,2.4vw,28px);font-weight:800;margin-bottom:6px}
+  .card>p{margin:0 0 12px;color:var(--mute);max-width:70ch}
+  .warn{list-style:none;padding:0;margin:16px 0 0}
+  .warn li{border-left:4px solid var(--red);background:var(--panel);padding:10px 14px;margin:8px 0;font-size:15px}
+  .warn li.ok{border-color:var(--ink)}
+  .grid2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:28px}
+  @media(max-width:1100px){.grid2{grid-template-columns:minmax(0,1fr)}}
+  table{width:100%;border-collapse:collapse;font-size:15px}
+  th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+  th{font-weight:600;color:var(--mute);font-size:13px}
+  td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .bars .b{display:grid;grid-template-columns:7.5em minmax(0,1fr) 5em;gap:10px;align-items:center;font-size:14px;margin:7px 0}
+  .bars .t{height:16px;background:var(--panel);border-radius:2px;overflow:hidden}
+  .bars .f{height:100%;background:var(--ink)}.bars .f.r{background:var(--red)}
+  .bars .v{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .btn{font:600 15px Inter,sans-serif;background:var(--ink);color:var(--bg);border:0;border-radius:6px;padding:11px 18px;min-height:44px;cursor:pointer}
+  .btn:hover{background:var(--red);color:#fff}
+  pre{background:var(--panel);padding:14px;border-radius:4px;font-size:13px;white-space:pre-wrap;margin:12px 0 0}
+  </style>
+  <ul class="warn" id="warn"></ul>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Flight time vs battery size</h2>
+      <p>A bigger pack adds mass and needs more hover power, so each extra mAh buys less time. The red dot is the recommended pack.</p>
+      <div class="fig"><svg id="chart" role="img" aria-label="Flight time versus battery capacity"></svg></div>
+    </section>
+    <section class="card">
+      <h2>Mass breakdown</h2>
+      <p id="auwP">All-up weight</p>
+      <div class="bars" id="bars"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Per-motor operating points</h2>
+    <div class="scroll"><table id="ops"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Spec sheet</h2>
+    <p>Copy it into a notes file or use it when you shop for parts.</p>
+    <button class="btn" id="copy" type="button">Copy spec</button> <span id="copied" class="hint"></span>
+    <pre id="spec"></pre>
+  </section>
+  <p class="hint" style="margin-top:24px">First-order estimates for picking components. Confirm with manufacturer thrust-stand data for the exact motor and prop before you fly.</p>
+</main>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const F=['mode','dry','n','coax','tmode','tw','tt','d','p','chem','s','t','av','alt','dt','mf','fmauto','fm','emh','emm','linesc','ee','us','lf','escm','cm','mwg'];
+const BASE={mf:1.15,fmauto:true,fm:0.6,emh:0.82,emm:0.77,linesc:false,ee:0.95,us:0.8,lf:0.85,escm:1.25,cm:1.25,mwg:6,alt:100,dt:0,mode:'auto',tmode:'tw',coax:false,tt:4000};
+const PRESETS={
+ fpv:{dry:260,n:4,tw:8,d:5.1,p:4.3,chem:'lipo',s:6,t:5,av:12,mf:1.9,mwg:18},
+ lr:{dry:380,n:4,tw:3.5,d:7,p:3.5,chem:'liion',s:6,t:18,av:10,mf:1.1,mwg:10},
+ cam:{dry:900,n:4,tw:2.2,d:10,p:4.5,chem:'lipo',s:4,t:15,av:15,mf:1.15,mwg:6},
+ hex:{dry:2600,n:6,tw:2,d:15,p:5,chem:'lipo',s:6,t:25,av:25,mf:1.15,mwg:5},
+ octo:{dry:9000,n:8,coax:true,tw:2,d:22,p:7,chem:'lipo',s:12,t:20,av:60,mf:1.15,mwg:4.5}};
+const CHEM={lipo:{v:3.7,wh:150,nm:'LiPo',cmax:100},lihv:{v:3.8,wh:160,nm:'LiHV',cmax:100},liion:{v:3.6,wh:215,nm:'Li-ion',cmax:15}};
+const ESC=[6,12,20,25,30,35,40,45,50,55,60,65,70,80,100,120,150,200,300];
+const CR=[5,10,15,20,25,30,35,40,45,50,60,75,80,100,120,150];
+const g=9.80665, up=(a,x)=>a.find(v=>v>=x)??Math.ceil(x);
+const f0=(x)=>Math.round(x).toLocaleString(), f1=x=>x.toFixed(1), f2=x=>x.toFixed(2);
+const li=(k,v)=>`<li><span>${k}</span><b>${v}</b></li>`;
+const KEY="uavsizer.v2";
+
+function setForm(o){for(const k in o){const e=$(k);if(!e)continue;if(e.type==='checkbox')e.checked=!!o[k];else e.value=o[k]}}
+function read(){const o={};for(const k of F){const e=$(k);o[k]=e.type==='checkbox'?e.checked:e.tagName==='SELECT'&&isNaN(parseFloat(e.value))?e.value:parseFloat(e.value)}return o}
+function rho(h,dT){const T=288.15-0.0065*h+dT;return 101325*Math.pow(1-2.25577e-5*h,5.25588)/(287.05*T)}
+function motorClass(d){return d<=3?'1104–1404':d<=4?'1504–1804':d<=5.5?'2207–2306':d<=7.5?'2806–2807':d<=10?'2810–3110':d<=13?'3508–4010':d<=16?'4114–4120':d<=20?'5008–5010':d<=24?'6215–6010':'8318+'}
+
+function calc(o){
+ const c=CHEM[o.chem]||CHEM.lipo, r=rho(o.alt||0,o.dt||0), D=o.d*0.0254, A=Math.PI*D*D/4;
+ const Vn=o.s*c.v, Vl=o.s*(c.v-0.15), kc=o.coax?1.25:1;
+ const CT=Math.min(0.16,Math.max(0.06,0.055+0.12*o.p/o.d));
+ const FM=o.fmauto?Math.min(0.72,Math.max(0.45,0.45+0.015*o.d)):o.fm;
+ const ex=o.linesc?0.2:Math.min(0.8,Math.max(0.45,o.d<=10?0.45+0.02*o.d:0.55+0.01*o.d));
+ const thrOf=f=>(-(1-ex)+Math.sqrt((1-ex)**2+4*ex*f))/(2*ex);
+ const peE=(Tg,em)=>Math.pow(Tg/1000*g,1.5)/Math.sqrt(2*r*A)/FM*kc/(em*o.ee);
+ const pe=Tg=>peE(Tg,o.emh), pmx=Tg=>peE(Tg,o.emm);
+ const prop=0.12*o.d*o.d;
+ let auw=o.mode==='auto'?o.dry*1.5:o.dry, s=null, ok=true;
+ for(let i=0;i<300;i++){
+  const tmax=o.tmode==='tw'?o.tw*auw:o.tt, th=auw/o.n, tm=tmax/o.n;
+  const ph=pe(th), pm=pmx(tm), ptot=o.n*ph+o.av, pavg=ptot*o.mf;
+  const im=pm/Vl, ie=im*o.escm, mm=pm/o.mwg, em=ie*0.25;
+  const whE=pavg*o.t/60/o.us, whC=(o.n*im+o.av/Vl)/c.cmax*Vn, wh=Math.max(whE,whC), bm=wh/c.wh*1000;
+  s={tmax,th,tm,ph,pm,ptot,pavg,wh,whE,whC,bm,im,ie,mm,em,prop};
+  if(o.mode!=='auto')break;
+  const n2=o.dry+bm+o.n*(mm+em+prop);
+  if(!isFinite(n2)||n2>o.dry*25||(o.tmode==='total'&&n2>=o.tt)){ok=false;auw=n2;break}
+  if(Math.abs(n2-auw)<0.05){auw=n2;break}
+  auw=n2;
+ }
+ const tw=s.tmax/auw; if(tw<1)ok=false;
+ const rpm=Tg=>Math.sqrt(Tg/1000*g/(CT*r*Math.pow(D,4)))*60;
+ const rpmM=rpm(s.tm), rpmH=rpm(s.th), kvRaw=rpmM/(Vl*o.lf), kv=kvRaw>1000?Math.round(kvRaw/50)*50:Math.round(kvRaw/10)*10;
+ const step=s.wh/Vn*1000<1000?50:100, mah=Math.max(step,Math.ceil(s.wh/Vn*1000/step)*step);
+ const Itot=o.n*s.im+o.av/Vl, Ih=s.ptot/Vl, cReq=Itot/(mah/1000)*o.cm;
+ const bmStd=mah/1000*Vn/c.wh*1000, auwStd=auw-s.bm+bmStd;
+ const timeAt=m=>{const b=m/1000*Vn/c.wh*1000, a=auw-s.bm+b, p=(o.n*pe(a/o.n)+o.av)*o.mf;return {t:m/1000*Vn*o.us/p*60,a}};
+ return {o,c,r,D,A,Vn,Vl,CT,FM,ex,thrOf,peE,auw,ok,tw,s,rpmM,rpmH,kv,kvRaw,mah,Itot,Ih,cReq,C:up(CR,cReq),esc:up(ESC,s.ie),bmStd,auwStd,
+  tStd:timeAt(mah).t,timeAt,thrF:s.th/s.tm,thr:thrOf(s.th/s.tm),cLim:s.whC>s.whE,mach:Math.PI*D*rpmM/60/340,dl:auw/1000*g/(o.n*A),gw:s.th/s.ph,cls:motorClass(o.d)};
+}
+
+function render(){
+ const o=read(); if(F.some(k=>typeof o[k]==='number'&&!isFinite(o[k])))return;
+ $('twr').style.display=o.tmode==='tw'?'':'none'; $('ttr').style.display=o.tmode==='total'?'':'none';
+ $('dryl').textContent=o.mode==='auto'?'Dry mass (no battery, motors, ESCs, props)':'All-up weight (AUW), everything included';
+ try{localStorage.setItem(KEY,JSON.stringify(o))}catch(e){}
+ const R=calc(o), s=R.s;
+ if(!R.ok){
+  $('kv').innerHTML='Not feasible'; $('esc').textContent='–'; $('bat').textContent='–';
+  for(const id of ['motorL','escL','batL'])$(id).innerHTML='';
+  $('status').innerHTML=''; $('warn').innerHTML='<li>This setup can’t close: every gram of battery added for flight time needs more power than it gives back, or the thrust is below the weight. Try a bigger prop, more cells, a shorter flight time, a lower T/W, or Li-ion cells.</li>';
+  $('ops').innerHTML='';$('bars').innerHTML='';$('chart').innerHTML='';$('spec').textContent='';return;
+ }
+ $('kv').innerHTML=`${f0(R.kv)}<small>KV</small>`;
+ $('motorL').innerHTML=li('Typical stator class',R.cls)+li('Max power',f0(s.pm)+' W')+li('Max current',f1(s.im)+' A')+li('Max thrust',f0(s.tm)+' g')+li('Max RPM',f0(R.rpmM))+li('Est. mass',f0(s.mm)+' g');
+ $('esc').innerHTML=`${R.esc}<small>A</small>`;
+ $('escL').innerHTML=li('Continuous needed',f1(s.ie)+' A')+li('Peak motor draw',f1(s.im)+' A')+li('Voltage rating',`${o.s}S (${f1(o.s*(R.c.v+0.5))} V max)`)+li('Hover current',f1(s.ph/R.Vl)+' A')+li('Est. mass',f0(s.em)+' g');
+ $('bat').innerHTML=`${o.s}S ${f0(R.mah)}<small>mAh</small>`;
+ $('batL').innerHTML=li('Discharge rating',`≥ ${R.C}C`)+li('Peak pack current',f1(R.Itot)+' A')+li('Energy',f0(R.mah/1000*R.Vn)+' Wh')+li('Nominal voltage',f1(R.Vn)+' V')+li(R.c.nm+' mass (est.)',f0(R.bmStd)+' g');
+ $('status').innerHTML=[['All-up weight',f0(R.auwStd)+' g'],['Thrust : weight',f2(R.tw)+' : 1'],['Hover thrust / ESC cmd',f0(R.thrF*100)+'% / '+f0(R.thr*100)+'%'],['Flight time',f1(R.tStd)+' min'],['Hover efficiency',f1(R.gw)+' g/W']].map(([k,v])=>`<div>${k}<b>${v}</b></div>`).join('');
+
+ const w=[];
+ if(R.thrF>0.7)w.push(`Hover takes ${f0(R.thrF*100)}% of max thrust, and ArduPilot treats anything above 70% as overweight. Keep thrust : weight at 2 or more.`);
+ else if(R.tw<1.8)w.push('Thrust : weight is under 1.8, which leaves little reserve for wind, climb or a failing motor. Most autopilot guidance asks for at least 2:1.');
+ if(R.cLim)w.push(`The pack size here is set by current, not flight time: a ${R.c.nm} pack sized only for ${o.t} min would have to exceed about ${R.c.cmax}C at full throttle. The bigger pack gives ${f1(R.tStd)} min.`);
+ if(R.mach>0.7)w.push(`Prop tip speed reaches Mach ${f2(R.mach)} at full throttle. Above about Mach 0.7, noise and losses rise sharply. Use more pitch, a bigger prop at lower RPM, or fewer cells.`);
+ if(R.dl>250&&o.tw<5)w.push(`Disk loading is ${f0(R.dl)} N/m², which is high for a cruiser. A larger prop would improve hover efficiency (now ${f1(R.gw)} g/W).`);
+ if(o.chem!=='liion'&&R.cReq>150)w.push(`The pack would need a ${f0(R.cReq)}C rating, beyond what real LiPo packs deliver. Use a larger capacity or two packs in parallel.`);
+ if(o.chem==='liion'&&R.cReq/o.cm>10)w.push(`Full-throttle draw is ${f0(R.cReq/o.cm)}C. Top Li-ion cells such as the Molicel P45B are rated 10C continuous (45 A on 4.5 Ah), so treat full throttle as short bursts only, or add a parallel group.`);
+ if(R.kv<50||R.kv>4000)w.push('That KV is outside what manufacturers sell. Change the cell count or the prop size.');
+ if(R.s.bm>R.auw*0.5)w.push('The battery is over half the aircraft mass, so you are past the point of diminishing returns (see the chart).');
+ $('warn').innerHTML=w.length?w.map(x=>`<li>${x}</li>`).join(''):'<li class="ok">No red flags. The design is in a healthy range.</li>';
+
+ const rows=[['Hover',s.th,s.ph,R.rpmH,R.thr],['50% thrust',s.tm*0.5,null,R.rpmM*Math.SQRT1_2,R.thrOf(0.5)],['Max',s.tm,s.pm,R.rpmM,1]];
+ const pe=Tg=>R.peE(Tg,(o.emh+o.emm)/2);
+ $('ops').innerHTML='<thead><tr><th>Point</th><th class="n">Thrust (g)</th><th class="n">Elec. power (W)</th><th class="n">Current (A)</th><th class="n">RPM</th><th class="n">ESC cmd ≈</th><th class="n">g/W</th></tr></thead><tbody>'+
+  rows.map(([n,t,p,rp,th])=>{p=p??pe(t);return `<tr><td>${n}</td><td class="n">${f0(t)}</td><td class="n">${f0(p)}</td><td class="n">${f1(p/R.Vl)}</td><td class="n">${f0(rp)}</td><td class="n">${f0(th*100)}%</td><td class="n">${f1(t/p)}</td></tr>`}).join('')+'</tbody>';
+
+ const parts=o.mode==='auto'?[['Airframe + payload',o.dry,0],['Battery',R.bmStd,1],['Motors',o.n*s.mm,0],['ESCs',o.n*s.em,0],['Props',o.n*s.prop,0]]:[['Total (fixed)',R.auw,0],['of which battery',R.bmStd,1]];
+ const tot=o.mode==='auto'?R.auwStd:R.auw;
+ $('auwP').textContent=o.mode==='auto'?`All-up weight is ${f0(R.auwStd)} g after the battery and propulsion masses are iterated into the total.`:`Fixed AUW of ${f0(R.auw)} g. The battery mass shown is an estimate and should fit inside it.`;
+ $('bars').innerHTML=parts.map(([k,v,r])=>`<div class="b"><span>${k}</span><div class="t"><div class="f${r?' r':''}" style="width:${Math.min(100,v/tot*100)}%"></div></div><span class="v">${f0(v)} g</span></div>`).join('');
+
+ window.__R=R; draw();
+ $('spec').textContent=`UAV PROPULSION SPEC
+Rotors: ${o.n}${o.coax?' (coaxial)':''}   Prop: ${o.d}x${o.p} in   Air density: ${f2(R.r)} kg/m3   FM: ${f2(R.FM)}   CT: ${R.CT.toFixed(3)}
+AUW: ${f0(R.auwStd)} g   T/W: ${f2(R.tw)}:1   Total max thrust: ${f0(s.tmax)} g
+MOTOR x${o.n}: ${f0(R.kv)} KV, class ${R.cls}, >= ${f0(s.pm)} W, ${f1(s.im)} A peak, ${f0(s.tm)} g thrust @ ${f0(R.rpmM)} RPM
+ESC x${o.n}: ${R.esc} A continuous, ${o.s}S
+BATTERY: ${R.c.nm} ${o.s}S ${f0(R.mah)} mAh, >= ${R.C}C (${f1(R.Itot)} A peak), ~${f0(R.bmStd)} g
+Hover: ${f0(s.th)} g/motor, ${f0(s.ph)} W/motor, ${f0(R.thrF*100)}% of max thrust (ESC cmd ~${f0(R.thr*100)}%), ${f1(R.gw)} g/W
+Flight time: ~${f1(R.tStd)} min (target ${o.t} min, ${f0(o.us*100)}% usable, mission factor ${o.mf})`;
+}
+
+const chart=$('chart');
+function draw(){
+ const R=window.__R; if(!R||!R.ok)return;
+ const W=chart.clientWidth,H=chart.clientHeight; if(!W||!H)return;
+ const sm=W<520, pl=sm?40:52, pr=16, pt=14, pb=sm?34:42;
+ const xs=[];for(let i=0;i<=48;i++)xs.push(R.mah*(0.2+i*2.8/48));
+ const pts=xs.map(m=>({m,...R.timeAt(m)})).filter(p=>p.a<R.s.tmax/1.15&&isFinite(p.t));
+ if(pts.length<2){chart.innerHTML='';return}
+ const xm=pts[pts.length-1].m, ym=Math.max(...pts.map(p=>p.t),R.o.t)*1.12;
+ const X=m=>pl+(m/xm)*(W-pl-pr), Y=t=>H-pb-(t/ym)*(H-pt-pb);
+ const nt=t=>{const r=t/(sm?4:6),p=Math.pow(10,Math.floor(Math.log10(r))),q=r/p;return (q<1.5?1:q<3?2:q<7?5:10)*p};
+ const dx=nt(xm),dy=nt(ym); let gr='';
+ for(let v=0;v<=xm;v+=dx)gr+=`<line x1="${X(v)}" x2="${X(v)}" y1="${pt}" y2="${H-pb}" stroke="var(--line)"/><text x="${X(v)}" y="${H-pb+16}" text-anchor="middle" font-size="12" fill="var(--mute)">${v>=1000?(v/1000)+'k':v}</text>`;
+ for(let v=0;v<=ym;v+=dy)gr+=`<line x1="${pl}" x2="${W-pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${pl-6}" y="${Y(v)+4}" text-anchor="end" font-size="12" fill="var(--mute)">${+v.toFixed(1)}</text>`;
+ const path=pts.map((p,i)=>(i?'L':'M')+X(p.m).toFixed(1)+','+Y(p.t).toFixed(1)).join('');
+ const cx=X(R.mah), cy=Y(R.tStd);
+ chart.innerHTML=gr+
+  `<line x1="${pl}" x2="${W-pr}" y1="${Y(R.o.t)}" y2="${Y(R.o.t)}" stroke="var(--ink)" stroke-dasharray="5 5"/>`+
+  `<text x="${W-pr}" y="${Y(R.o.t)-6}" text-anchor="end" font-size="12" fill="var(--ink)">target ${R.o.t} min</text>`+
+  `<path d="${path}" fill="none" stroke="var(--ink)" stroke-width="2.5"/>`+
+  `<circle cx="${cx}" cy="${cy}" r="7" fill="var(--red)" stroke="var(--bg)" stroke-width="2"/>`+
+  `<text x="${cx+(cx>W*0.7?-12:12)}" y="${cy+22}" text-anchor="${cx>W*0.7?'end':'start'}" font-size="13" font-weight="600" fill="var(--red)">${f0(R.mah)} mAh · ${f1(R.tStd)} min</text>`+
+  `<text x="${(W+pl)/2}" y="${H-4}" text-anchor="middle" font-size="12" fill="var(--mute)">Battery capacity (mAh)</text>`+
+  (sm?'':`<text transform="translate(13 ${(H-pb+pt)/2}) rotate(-90)" text-anchor="middle" font-size="12" fill="var(--mute)">Flight time (min)</text>`);
+}
+const ro=new ResizeObserver(draw); ro.observe(chart);
+
+$('preset').addEventListener('change',e=>{const p=PRESETS[e.target.value];if(p){setForm({...BASE,...p});render()}});
+$('form').addEventListener('input',e=>{if(e.target.id!=='preset')$('preset').value='';render()});
+$('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('spec').textContent);$('copied').textContent='Copied.'}catch(e){$('copied').textContent='Select the text below and copy it.'}});
+
+let saved=null; try{saved=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(saved&&saved.d){setForm({...BASE,...PRESETS.cam,...saved});$('preset').value=''}else setForm({...BASE,...PRESETS.cam});
+render();
+}
+</script>
+</body>
+</html>
